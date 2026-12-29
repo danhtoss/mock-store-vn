@@ -21,4 +21,5 @@ python mock_store/app.py
 Mở `http://127.0.0.1:5001` (cửa hàng) và `http://127.0.0.1:5001/admin` (quản trị sale).
 
 ## Biến môi trường tùy chọn (Vercel)
+- `DATABASE_URL` / `POSTGRES_URL`: chuỗi kết nối Neon Postgres dùng chung để đồng bộ trạng thái Flash Sale giữa mọi worker Vercel.
 - `MAIN_APP_URL`: link trang PriceTracker VN (mặc định `https://price-tracker-vn-seven.vercel.app`).

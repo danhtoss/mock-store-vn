@@ -214,7 +214,7 @@ def admin_panel():
         "admin.html",
         products=products,
         total=total,
-        discounted_count=catalog.count_discounted(),
+        discounted_count=catalog.count_discounted(reload=False),
         only_sale=only_sale,
         page=page,
         total_pages=total_pages,

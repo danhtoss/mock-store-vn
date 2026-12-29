@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import random
 import tempfile
-from threading import Lock
+from threading import RLock
 from typing import Optional
 import unicodedata
 
@@ -72,55 +72,179 @@ class MockProduct:
 class MockCatalog:
     """Kho 1.000 sản phẩm giả lập (5 danh mục x 4 hãng x 5 mẫu x 2 cấu hình x 5 cửa hàng)."""
 
-    def __init__(self, base_url: str = "http://127.0.0.1:5001"):
+    def __init__(self, base_url: str = "http://127.0.0.1:5001", state_file: Optional[Path] = None):
         self.base_url = base_url.rstrip("/")
-        self._lock = Lock()
+        self._lock = RLock()
         self.products: dict[int, MockProduct] = {}
-        self._state_file = (
-            Path(tempfile.gettempdir()) / "mock_store_sales.json"
-            if os.getenv("VERCEL")
-            else None
-        )
+        raw_pg = (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+        if raw_pg.startswith("postgres://"):
+            raw_pg = raw_pg.replace("postgres://", "postgresql://", 1)
+        self._pg_dsn: Optional[str] = raw_pg if raw_pg.startswith("postgresql://") else None
+        self._pg_ready = False
+        self._recent_restored: dict[int, str] = {}
+        if state_file is not None:
+            self._state_file: Optional[Path] = Path(state_file)
+        elif os.getenv("VERCEL") and not self._pg_dsn:
+            self._state_file = Path(tempfile.gettempdir()) / "mock_store_sales.json"
+        else:
+            self._state_file = None
         self._generate_catalog()
         self._load_state()
 
-    def _load_state(self) -> None:
-        """Đồng bộ lại các sản phẩm đang sale từ tệp tạm /tmp (tránh lệch giữa các worker Vercel)."""
-        if not self._state_file or not self._state_file.exists():
+    def _has_shared_store(self) -> bool:
+        return bool(self._pg_dsn or self._state_file)
+
+    def _ensure_pg_table(self, cur) -> None:
+        if self._pg_ready:
             return
-        try:
-            raw = json.loads(self._state_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if not isinstance(raw, dict):
-            return
-        for pid_str, patch in raw.items():
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS mock_store_state (
+                id INTEGER PRIMARY KEY,
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        self._pg_ready = True
+
+    def _read_raw_state(self) -> Optional[dict]:
+        """Đọc snapshot trạng thái sale từ Neon Postgres hoặc tệp JSON."""
+        if self._pg_dsn:
             try:
-                pid = int(pid_str)
-            except (TypeError, ValueError):
-                continue
-            p = self.products.get(pid)
-            if not p or not isinstance(patch, dict):
-                continue
-            for key in (
-                "current_price",
-                "is_discounted",
-                "sale_quantity",
-                "sale_sold",
-                "sale_start_at",
-                "sale_end_at",
-                "updated_at",
-            ):
-                if key in patch:
-                    setattr(p, key, patch[key])
+                import psycopg2
+            except ImportError:
+                return None
+            conn = None
+            try:
+                conn = psycopg2.connect(self._pg_dsn, connect_timeout=5)
+                with conn:
+                    with conn.cursor() as cur:
+                        self._ensure_pg_table(cur)
+                        cur.execute("SELECT payload FROM mock_store_state WHERE id = 1")
+                        row = cur.fetchone()
+                if not row:
+                    return {}
+                raw = json.loads(row[0])
+                return raw if isinstance(raw, dict) else {}
+            except Exception:
+                return None
+            finally:
+                if conn is not None:
+                    conn.close()
+
+        if self._state_file:
+            if not self._state_file.exists():
+                return {}
+            try:
+                raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+                return raw if isinstance(raw, dict) else {}
+            except (OSError, ValueError):
+                return None
+        return None
+
+    def _write_raw_state(self, payload: dict) -> None:
+        """Ghi snapshot trạng thái sale lên Neon Postgres hoặc tệp JSON."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        serialized = json.dumps(payload)
+        if self._pg_dsn:
+            try:
+                import psycopg2
+            except ImportError:
+                return
+            conn = None
+            try:
+                conn = psycopg2.connect(self._pg_dsn, connect_timeout=5)
+                with conn:
+                    with conn.cursor() as cur:
+                        self._ensure_pg_table(cur)
+                        cur.execute(
+                            """
+                            INSERT INTO mock_store_state (id, payload, updated_at)
+                            VALUES (1, %s, %s)
+                            ON CONFLICT (id) DO UPDATE
+                            SET payload = EXCLUDED.payload, updated_at = EXCLUDED.updated_at
+                            """,
+                            (serialized, now_iso),
+                        )
+            except Exception:
+                pass
+            finally:
+                if conn is not None:
+                    conn.close()
+            return
+
+        if self._state_file:
+            try:
+                self._state_file.parent.mkdir(parents=True, exist_ok=True)
+                self._state_file.write_text(serialized, encoding="utf-8")
+            except OSError:
+                pass
+
+    def _load_state(self) -> None:
+        """Đồng bộ snapshot sản phẩm đang sale (và vừa khôi phục) từ bộ nhớ chung."""
+        if not self._has_shared_store():
+            return
+        with self._lock:
+            raw = self._read_raw_state()
+            if raw is None:
+                return
+            active_ids: set[int] = set()
+            new_restored: dict[int, str] = {}
+            for pid_str, patch in raw.items():
+                try:
+                    pid = int(pid_str)
+                except (TypeError, ValueError):
+                    continue
+                p = self.products.get(pid)
+                if not p or not isinstance(patch, dict):
+                    continue
+                for key in (
+                    "current_price",
+                    "is_discounted",
+                    "sale_quantity",
+                    "sale_sold",
+                    "sale_start_at",
+                    "sale_end_at",
+                    "updated_at",
+                ):
+                    if key in patch:
+                        setattr(p, key, patch[key])
+                active_ids.add(pid)
+                if not p.is_discounted:
+                    new_restored[pid] = p.updated_at
+
+            # Đặt lại các SP đã bị worker khác khôi phục/gỡ khỏi snapshot
+            for pid, p in self.products.items():
+                if pid in active_ids:
+                    continue
+                if (
+                    p.is_discounted
+                    or p.current_price != p.original_price
+                    or p.sale_quantity is not None
+                    or p.sale_end_at is not None
+                ):
+                    p.current_price = p.original_price
+                    p.is_discounted = False
+                    p.sale_quantity = None
+                    p.sale_sold = 0
+                    p.sale_start_at = None
+                    p.sale_end_at = None
+            self._recent_restored = new_restored
 
     def _save_state(self) -> None:
-        """Lưu trạng thái các sản phẩm đang sale/thay đổi gần đây vào /tmp trên Vercel."""
-        if not self._state_file:
+        """Lưu trạng thái các SP đang sale và vừa khôi phục trong 10 phút gần nhất."""
+        if not self._has_shared_store():
             return
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=10)
+        self._recent_restored = {
+            pid: ts
+            for pid, ts in self._recent_restored.items()
+            if (dt := self._parse_iso(ts)) is not None and dt >= cutoff
+        }
         payload = {}
         for pid, p in self.products.items():
-            if p.is_discounted or p.current_price != p.original_price:
+            if p.is_discounted or p.current_price != p.original_price or pid in self._recent_restored:
                 payload[str(pid)] = {
                     "current_price": p.current_price,
                     "is_discounted": p.is_discounted,
@@ -130,10 +254,7 @@ class MockCatalog:
                     "sale_end_at": p.sale_end_at,
                     "updated_at": p.updated_at,
                 }
-        try:
-            self._state_file.write_text(json.dumps(payload), encoding="utf-8")
-        except OSError:
-            pass
+        self._write_raw_state(payload)
 
     def _generate_catalog(self) -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -201,6 +322,7 @@ class MockCatalog:
             p.sale_start_at = None
             p.sale_end_at = None
             p.updated_at = now.isoformat()
+            self._recent_restored[p.id] = p.updated_at
             self._save_state()
             return True
 
@@ -253,6 +375,7 @@ class MockCatalog:
         duration_minutes: Optional[int] = None,
     ) -> Optional[MockProduct]:
         with self._lock:
+            self._load_state()
             p = self.products.get(product_id)
             if not p:
                 return None
@@ -270,20 +393,23 @@ class MockCatalog:
                 p.sale_sold = 0
                 p.sale_start_at = now.isoformat()
                 p.sale_end_at = (now + timedelta(minutes=dur)).isoformat()
+                self._recent_restored.pop(p.id, None)
             else:
                 p.sale_quantity = None
                 p.sale_sold = 0
                 p.sale_start_at = None
                 p.sale_end_at = None
             p.updated_at = now.isoformat()
+            if not p.is_discounted:
+                self._recent_restored[p.id] = p.updated_at
             self._save_state()
             return p
 
     def record_sale_purchase(self, product_id: int, qty: int = 1) -> Optional[MockProduct]:
         """Ghi nhận thêm lượt mua trong đợt sale; tự kết thúc sale khi hết suất."""
-        self._load_state()
         now = datetime.now(timezone.utc)
         with self._lock:
+            self._load_state()
             p = self.products.get(product_id)
             if not p or not p.is_discounted:
                 return p
@@ -297,11 +423,14 @@ class MockCatalog:
                     p.sale_start_at = None
                     p.sale_end_at = None
             p.updated_at = now.isoformat()
+            if not p.is_discounted:
+                self._recent_restored[p.id] = p.updated_at
             self._save_state()
             return p
 
     def restore_price(self, product_id: int) -> Optional[MockProduct]:
         with self._lock:
+            self._load_state()
             p = self.products.get(product_id)
             if not p:
                 return None
@@ -312,11 +441,13 @@ class MockCatalog:
             p.sale_start_at = None
             p.sale_end_at = None
             p.updated_at = datetime.now(timezone.utc).isoformat()
+            self._recent_restored[p.id] = p.updated_at
             self._save_state()
             return p
 
-    def count_discounted(self) -> int:
-        self._load_state()
+    def count_discounted(self, reload: bool = True) -> int:
+        if reload:
+            self._load_state()
         now = datetime.now(timezone.utc)
         count = 0
         for p in self.products.values():
@@ -338,6 +469,7 @@ class MockCatalog:
         end_iso = (now + timedelta(minutes=max(1, int(duration_minutes)))).isoformat()
         start_iso = now.isoformat()
         with self._lock:
+            self._load_state()
             pool_not_sale = [p for p in self.products.values() if not p.is_discounted]
             target_n = max(1, min(len(self.products), int(count)))
             if len(pool_not_sale) >= target_n:
@@ -363,15 +495,17 @@ class MockCatalog:
                 p.sale_start_at = start_iso
                 p.sale_end_at = end_iso
                 p.updated_at = start_iso
+                if p.is_discounted:
+                    self._recent_restored.pop(p.id, None)
             self._save_state()
             return chosen
 
     def restore_all_discounts(self) -> int:
         """Khôi phục giá gốc cho toàn bộ sản phẩm đang sale."""
-        self._load_state()
         now_iso = datetime.now(timezone.utc).isoformat()
         restored = 0
         with self._lock:
+            self._load_state()
             for p in self.products.values():
                 if p.is_discounted or p.sale_quantity is not None or p.sale_end_at is not None:
                     p.current_price = p.original_price
@@ -381,6 +515,7 @@ class MockCatalog:
                     p.sale_start_at = None
                     p.sale_end_at = None
                     p.updated_at = now_iso
+                    self._recent_restored[p.id] = now_iso
                     restored += 1
             self._save_state()
         return restored
@@ -392,5 +527,5 @@ class MockCatalog:
             if p.is_discounted:
                 self._expire_if_ended(p, now)
         if not since_iso:
-            return [p for p in self.products.values() if p.is_discounted]
+            return [p for p in self.products.values() if p.is_discounted or p.id in self._recent_restored]
         return [p for p in self.products.values() if p.updated_at > since_iso]
