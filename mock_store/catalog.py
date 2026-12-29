@@ -1,6 +1,10 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
 import random
+import tempfile
 from threading import Lock
 from typing import Optional
 import unicodedata
@@ -72,7 +76,64 @@ class MockCatalog:
         self.base_url = base_url.rstrip("/")
         self._lock = Lock()
         self.products: dict[int, MockProduct] = {}
+        self._state_file = (
+            Path(tempfile.gettempdir()) / "mock_store_sales.json"
+            if os.getenv("VERCEL")
+            else None
+        )
         self._generate_catalog()
+        self._load_state()
+
+    def _load_state(self) -> None:
+        """Đồng bộ lại các sản phẩm đang sale từ tệp tạm /tmp (tránh lệch giữa các worker Vercel)."""
+        if not self._state_file or not self._state_file.exists():
+            return
+        try:
+            raw = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for pid_str, patch in raw.items():
+            try:
+                pid = int(pid_str)
+            except (TypeError, ValueError):
+                continue
+            p = self.products.get(pid)
+            if not p or not isinstance(patch, dict):
+                continue
+            for key in (
+                "current_price",
+                "is_discounted",
+                "sale_quantity",
+                "sale_sold",
+                "sale_start_at",
+                "sale_end_at",
+                "updated_at",
+            ):
+                if key in patch:
+                    setattr(p, key, patch[key])
+
+    def _save_state(self) -> None:
+        """Lưu trạng thái các sản phẩm đang sale/thay đổi gần đây vào /tmp trên Vercel."""
+        if not self._state_file:
+            return
+        payload = {}
+        for pid, p in self.products.items():
+            if p.is_discounted or p.current_price != p.original_price:
+                payload[str(pid)] = {
+                    "current_price": p.current_price,
+                    "is_discounted": p.is_discounted,
+                    "sale_quantity": p.sale_quantity,
+                    "sale_sold": p.sale_sold,
+                    "sale_start_at": p.sale_start_at,
+                    "sale_end_at": p.sale_end_at,
+                    "updated_at": p.updated_at,
+                }
+        try:
+            self._state_file.write_text(json.dumps(payload), encoding="utf-8")
+        except OSError:
+            pass
 
     def _generate_catalog(self) -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
@@ -140,6 +201,7 @@ class MockCatalog:
             p.sale_start_at = None
             p.sale_end_at = None
             p.updated_at = now.isoformat()
+            self._save_state()
             return True
 
     def list_products(
@@ -151,6 +213,7 @@ class MockCatalog:
         per_page: int = 24,
         only_discounted: bool = False,
     ) -> tuple[list[MockProduct], int]:
+        self._load_state()
         now = datetime.now(timezone.utc)
         q_lower = (q or "").strip().lower()
         items = list(self.products.values())
@@ -175,6 +238,7 @@ class MockCatalog:
         return items[start : start + per_page], total
 
     def get(self, product_id: int) -> Optional[MockProduct]:
+        self._load_state()
         p = self.products.get(product_id)
         if p and p.is_discounted:
             self._expire_if_ended(p, datetime.now(timezone.utc))
@@ -212,10 +276,12 @@ class MockCatalog:
                 p.sale_start_at = None
                 p.sale_end_at = None
             p.updated_at = now.isoformat()
+            self._save_state()
             return p
 
     def record_sale_purchase(self, product_id: int, qty: int = 1) -> Optional[MockProduct]:
         """Ghi nhận thêm lượt mua trong đợt sale; tự kết thúc sale khi hết suất."""
+        self._load_state()
         now = datetime.now(timezone.utc)
         with self._lock:
             p = self.products.get(product_id)
@@ -231,6 +297,7 @@ class MockCatalog:
                     p.sale_start_at = None
                     p.sale_end_at = None
             p.updated_at = now.isoformat()
+            self._save_state()
             return p
 
     def restore_price(self, product_id: int) -> Optional[MockProduct]:
@@ -245,9 +312,11 @@ class MockCatalog:
             p.sale_start_at = None
             p.sale_end_at = None
             p.updated_at = datetime.now(timezone.utc).isoformat()
+            self._save_state()
             return p
 
     def count_discounted(self) -> int:
+        self._load_state()
         now = datetime.now(timezone.utc)
         count = 0
         for p in self.products.values():
@@ -294,10 +363,12 @@ class MockCatalog:
                 p.sale_start_at = start_iso
                 p.sale_end_at = end_iso
                 p.updated_at = start_iso
+            self._save_state()
             return chosen
 
     def restore_all_discounts(self) -> int:
         """Khôi phục giá gốc cho toàn bộ sản phẩm đang sale."""
+        self._load_state()
         now_iso = datetime.now(timezone.utc).isoformat()
         restored = 0
         with self._lock:
@@ -311,9 +382,11 @@ class MockCatalog:
                     p.sale_end_at = None
                     p.updated_at = now_iso
                     restored += 1
+            self._save_state()
         return restored
 
     def get_changes(self, since_iso: Optional[str] = None) -> list[MockProduct]:
+        self._load_state()
         now = datetime.now(timezone.utc)
         for p in self.products.values():
             if p.is_discounted:
