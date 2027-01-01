@@ -21,7 +21,7 @@
 <nav class="navbar navbar-dark navbar-mock shadow-sm">
   <div class="container">
     <a class="navbar-brand fw-bold" href="{{ url_for('store_home') }}">
-      <i class="bi bi-shop me-2"></i>MockStore <span class="badge bg-warning text-dark ms-1">:5001</span>
+      <i class="bi bi-shop me-2"></i>MockStore <span class="badge bg-warning text-dark ms-1">{% if is_vercel %}VN{% else %}:5001{% endif %}</span>
     </a>
     <a href="{{ url_for('admin_panel') }}" class="btn btn-warning btn-sm fw-semibold">Quản trị (/admin)</a>
   </div>
