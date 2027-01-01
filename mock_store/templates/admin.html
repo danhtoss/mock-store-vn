@@ -53,8 +53,13 @@
       <input type="number" name="min_percent" value="10" min="5" max="80" class="form-control form-control-sm" style="width: 62px;">
       <label class="small text-muted mb-0">đến</label>
       <input type="number" name="max_percent" value="35" min="5" max="90" class="form-control form-control-sm" style="width: 62px;">
-      <label class="small text-muted mb-0">Phút</label>
-      <input type="number" name="duration_minutes" value="30" min="1" max="10080" class="form-control form-control-sm" style="width: 68px;">
+      <label class="small text-muted mb-0">Thời gian</label>
+      <input type="number" name="duration_value" value="30" min="1" max="10080" class="form-control form-control-sm" style="width: 68px;" title="Thời lượng sale">
+      <select name="duration_unit" class="form-select form-select-sm" style="width: auto; min-width: 72px;" title="Đơn vị thời gian">
+        <option value="minutes" selected>Phút</option>
+        <option value="hours">Giờ</option>
+        <option value="days">Ngày</option>
+      </select>
       <button type="submit" class="btn btn-danger btn-sm fw-semibold text-nowrap">
         <i class="bi bi-shuffle me-1"></i>Sale ngẫu nhiên ngay
       </button>
@@ -149,7 +154,12 @@
               <div class="d-flex gap-1 align-items-center flex-nowrap">
                 <form method="post" action="{{ url_for('admin_discount', product_id=p.id) }}" class="d-flex gap-1 align-items-center flex-nowrap">
                   <input type="number" name="sale_quantity" value="{{ p.sale_quantity if p.is_discounted and p.sale_quantity else 20 }}" min="1" max="10000" class="form-control form-control-sm" style="width: 64px;" title="Số lượng suất sale" placeholder="SL">
-                  <input type="number" name="duration_minutes" value="30" min="1" max="10080" class="form-control form-control-sm" style="width: 62px;" title="Thời gian sale (phút)" placeholder="Phút">
+                  <input type="number" name="duration_value" value="30" min="1" max="10080" class="form-control form-control-sm" style="width: 62px;" title="Thời gian sale" placeholder="TG">
+                  <select name="duration_unit" class="form-select form-select-sm" style="width: auto; min-width: 72px;" title="Đơn vị thời gian">
+                    <option value="minutes" selected>Phút</option>
+                    <option value="hours">Giờ</option>
+                    <option value="days">Ngày</option>
+                  </select>
                   <button class="btn btn-warning btn-sm fw-semibold text-nowrap" type="submit" name="discount_percent" value="15">-15%</button>
                   <button class="btn btn-danger btn-sm fw-semibold text-nowrap" type="submit" name="discount_percent" value="30">-30%</button>
                 </form>
@@ -188,10 +198,12 @@
 (function () {
   function fmt(sec) {
     if (sec <= 0) return "Hết hạn";
-    const h = Math.floor(sec / 3600);
+    const d = Math.floor(sec / 86400);
+    const h = Math.floor((sec % 86400) / 3600);
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;
     const pad = (n) => String(n).padStart(2, "0");
+    if (d > 0) return `${d} ngày ${pad(h)}:${pad(m)}:${pad(s)}`;
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
   }
   function tick() {

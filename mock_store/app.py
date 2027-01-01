@@ -226,19 +226,38 @@ def admin_panel():
     )
 
 
+_DURATION_MULTIPLIERS = {
+    "minutes": 1,
+    "hours": 60,
+    "days": 1440,
+}
+
+
+def _parse_duration_minutes(form, default_minutes: int = 30) -> int:
+    """Chuyển cặp duration_value + duration_unit (hoặc duration_minutes cũ) thành số phút (tối đa 365 ngày)."""
+    val_raw = form.get("duration_value", "").strip()
+    if val_raw:
+        unit = form.get("duration_unit", "minutes").strip().lower()
+        multiplier = _DURATION_MULTIPLIERS.get(unit, 1)
+        total = int(val_raw) * multiplier
+    else:
+        legacy_raw = form.get("duration_minutes", "").strip()
+        total = int(legacy_raw) if legacy_raw else default_minutes
+    return max(1, min(365 * 1440, total))
+
+
 @app.route("/admin/random-sale", methods=["POST"])
 def admin_random_sale():
     try:
         count = int(request.form.get("count", "10").strip() or 10)
         min_pct = int(request.form.get("min_percent", "10").strip() or 10)
         max_pct = int(request.form.get("max_percent", "35").strip() or 35)
-        duration_min = int(request.form.get("duration_minutes", "30").strip() or 30)
+        duration_min = _parse_duration_minutes(request.form, default_minutes=30)
     except ValueError:
         return redirect(url_for("admin_panel"))
     count = max(1, min(50, count))
     min_pct = max(5, min(80, min_pct))
     max_pct = max(min_pct, min(90, max_pct))
-    duration_min = max(1, min(10080, duration_min))
     catalog.apply_random_flash_sale(
         count=count,
         min_percent=min_pct,
@@ -259,16 +278,14 @@ def admin_discount(product_id: int):
     pct_raw = request.form.get("discount_percent", "").strip()
     price_raw = request.form.get("new_price", "").strip()
     qty_raw = request.form.get("sale_quantity", "").strip()
-    dur_raw = request.form.get("duration_minutes", "").strip()
     try:
         discount_pct = float(pct_raw) if pct_raw else 20.0
         new_price = float(price_raw) if price_raw else None
         sale_qty = int(qty_raw) if qty_raw else 20
-        duration_min = int(dur_raw) if dur_raw else 30
+        duration_min = _parse_duration_minutes(request.form, default_minutes=30)
     except ValueError:
         return redirect(request.referrer or url_for("admin_panel"))
     sale_qty = max(1, min(10000, sale_qty))
-    duration_min = max(1, min(10080, duration_min))
     catalog.apply_discount(
         product_id,
         discount_percent=discount_pct,
