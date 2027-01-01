@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MockStore (:5001) - Siêu thị giả lập 1.000 sản phẩm</title>
+  <title>MockStore{% if not is_vercel %} (:5001){% endif %} - Siêu thị giả lập 1.000 sản phẩm</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;700&family=Rubik:wght@500;600;700&display=swap" rel="stylesheet">
@@ -27,7 +27,7 @@
 <nav class="navbar navbar-expand-lg navbar-dark navbar-mock shadow-sm sticky-top">
   <div class="container">
     <a class="navbar-brand fw-bold" href="{{ url_for('store_home') }}">
-      <i class="bi bi-shop me-2"></i>MockStore <span class="badge bg-warning text-dark ms-1">:5001</span>
+      <i class="bi bi-shop me-2"></i>MockStore <span class="badge bg-warning text-dark ms-1">{% if is_vercel %}VN{% else %}:5001{% endif %}</span>
     </a>
     <div class="d-flex gap-2">
       <a href="{{ url_for('admin_panel') }}" class="btn btn-warning btn-sm fw-semibold">

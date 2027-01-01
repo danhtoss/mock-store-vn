@@ -212,7 +212,8 @@ def _category_icon_svg(category: str, fg: str, bg: str) -> str:
 
 @app.route("/svg/<int:product_id>.svg")
 def product_svg(product_id: int):
-    product = catalog.get(product_id)
+    # Ảnh SVG tĩnh theo danh mục/tên — đọc thẳng RAM để tránh mở 24 kết nối Postgres song song
+    product = catalog.products.get(product_id)
     if not product:
         return "Not Found", 404
     fg, bg = _CATEGORY_COLORS.get(product.category, ("#0d6efd", "#f1f3f5"))
@@ -230,7 +231,7 @@ def product_svg(product_id: int):
   <text x="212" y="122" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="600" fill="#334155" text-anchor="middle">{model}</text>
   <text x="212" y="148" font-family="Segoe UI, Arial, sans-serif" font-size="11" fill="#64748b" text-anchor="middle">MockStore #{product.id}</text>
 </svg>"""
-    return Response(svg, mimetype="image/svg+xml")
+    return Response(svg, mimetype="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.route("/admin/login", methods=["GET", "POST"])
