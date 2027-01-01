@@ -22,4 +22,6 @@ Mở `http://127.0.0.1:5001` (cửa hàng) và `http://127.0.0.1:5001/admin` (qu
 
 ## Biến môi trường tùy chọn (Vercel)
 - `DATABASE_URL` / `POSTGRES_URL`: chuỗi kết nối Neon Postgres dùng chung để đồng bộ trạng thái Flash Sale giữa mọi worker Vercel.
+- `MOCK_ADMIN_USERNAME` / `MOCK_ADMIN_PASSWORD`: tài khoản & mật khẩu chủ shop để truy cập `/admin` (mặc định `admin` / đổi mật khẩu trên Vercel).
+- `MOCK_SECRET_KEY`: khóa ký session Flask cho trang quản trị `/admin`.
 - `MAIN_APP_URL`: link trang PriceTracker VN (mặc định `https://price-tracker-vn-seven.vercel.app`).

@@ -24,13 +24,23 @@
     <a class="navbar-brand fw-bold" href="{{ url_for('admin_panel') }}">
       <i class="bi bi-lightning-charge-fill text-warning me-2"></i>MockStore Admin <span class="badge bg-warning text-dark ms-1">:5001</span>
     </a>
-    <div class="d-flex gap-2">
+    <div class="d-flex flex-wrap align-items-center gap-2">
       <a href="{{ url_for('store_home') }}" class="btn btn-outline-light btn-sm">
         <i class="bi bi-shop me-1"></i>Xem cửa hàng
       </a>
       <a href="{{ main_app_url }}" {% if not is_vercel %}target="_blank"{% endif %} class="btn btn-success btn-sm fw-semibold">
         <i class="bi bi-graph-down-arrow me-1"></i>Mở PriceTracker{% if not is_vercel %} (:5000){% endif %}
       </a>
+      {% if mock_admin_logged_in %}
+      <span class="badge bg-light text-dark d-inline-flex align-items-center gap-1 py-2 px-2">
+        <i class="bi bi-shield-check text-success"></i>{{ mock_admin_user }}
+      </span>
+      <form method="post" action="{{ url_for('admin_logout') }}" class="mb-0">
+        <button type="submit" class="btn btn-outline-warning btn-sm fw-semibold">
+          <i class="bi bi-box-arrow-right me-1"></i>Đăng xuất
+        </button>
+      </form>
+      {% endif %}
     </div>
   </div>
 </nav>

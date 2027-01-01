@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from functools import wraps
+import hmac
 from html import escape
 import json
 import math
@@ -6,7 +8,7 @@ import os
 from pathlib import Path
 import sys
 
-from flask import Flask, Response, jsonify, redirect, render_template, request, url_for
+from flask import Flask, Response, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -29,12 +31,46 @@ def _format_vn_datetime(dt, fmt: str = "%d/%m/%Y %H:%M") -> str:
 app = Flask(__name__, template_folder="templates")
 app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 IS_VERCEL = bool(os.getenv("VERCEL"))
+app.secret_key = (
+    os.getenv("MOCK_SECRET_KEY") or os.getenv("SECRET_KEY") or "mock-store-vn-admin-secret-2026"
+)
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = IS_VERCEL
 MOCK_BASE_URL = os.getenv("MOCK_BASE_URL", "" if IS_VERCEL else "http://127.0.0.1:5001").rstrip("/")
 MAIN_APP_URL = os.getenv(
     "MAIN_APP_URL",
     "https://price-tracker-vn-seven.vercel.app" if IS_VERCEL else "http://127.0.0.1:5000",
 ).rstrip("/")
 catalog = MockCatalog(base_url=MOCK_BASE_URL)
+
+
+def _get_admin_credentials() -> tuple[str, str]:
+    username = os.getenv("MOCK_ADMIN_USERNAME", "admin").strip() or "admin"
+    password = os.getenv("MOCK_ADMIN_PASSWORD", "danh@2026")
+    return username, password
+
+
+def _is_admin_logged_in() -> bool:
+    return bool(session.get("mock_admin_logged_in"))
+
+
+def _safe_next(raw: str | None) -> str:
+    target = (raw or "").strip()
+    if target.startswith("/") and not target.startswith("//"):
+        return target
+    return url_for("admin_panel")
+
+
+def admin_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not _is_admin_logged_in():
+            next_url = request.full_path.rstrip("?") if request.method == "GET" else url_for("admin_panel")
+            return redirect(url_for("admin_login", next=next_url))
+        return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def _serialize_product(p) -> dict:
@@ -50,7 +86,12 @@ def _serialize_product(p) -> dict:
 
 @app.context_processor
 def inject_mock_urls():
-    return {"main_app_url": MAIN_APP_URL, "is_vercel": IS_VERCEL}
+    return {
+        "main_app_url": MAIN_APP_URL,
+        "is_vercel": IS_VERCEL,
+        "mock_admin_logged_in": _is_admin_logged_in(),
+        "mock_admin_user": session.get("mock_admin_user", ""),
+    }
 
 _CATEGORY_COLORS = {
     "Điện thoại": ("#0d6efd", "#e7f1ff"),
@@ -192,7 +233,38 @@ def product_svg(product_id: int):
     return Response(svg, mimetype="image/svg+xml")
 
 
+@app.route("/admin/login", methods=["GET", "POST"])
+def admin_login():
+    next_url = _safe_next(request.values.get("next"))
+    if _is_admin_logged_in() and request.method == "GET":
+        return redirect(next_url)
+
+    error = None
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        expected_user, expected_pass = _get_admin_credentials()
+        ok_user = hmac.compare_digest(username.encode("utf-8"), expected_user.encode("utf-8"))
+        ok_pass = hmac.compare_digest(password.encode("utf-8"), expected_pass.encode("utf-8"))
+        if ok_user and ok_pass:
+            session["mock_admin_logged_in"] = True
+            session["mock_admin_user"] = expected_user
+            return redirect(next_url)
+        error = "Sai tài khoản hoặc mật khẩu quản trị."
+        return render_template("admin_login.html", error=error, next_url=next_url), 401
+
+    return render_template("admin_login.html", error=error, next_url=next_url)
+
+
+@app.route("/admin/logout", methods=["POST"])
+def admin_logout():
+    session.pop("mock_admin_logged_in", None)
+    session.pop("mock_admin_user", None)
+    return redirect(url_for("store_home"))
+
+
 @app.route("/admin")
+@admin_required
 def admin_panel():
     q = request.args.get("q", "").strip()
     category = request.args.get("category", "").strip()
@@ -247,6 +319,7 @@ def _parse_duration_minutes(form, default_minutes: int = 30) -> int:
 
 
 @app.route("/admin/random-sale", methods=["POST"])
+@admin_required
 def admin_random_sale():
     try:
         count = int(request.form.get("count", "10").strip() or 10)
@@ -268,12 +341,14 @@ def admin_random_sale():
 
 
 @app.route("/admin/restore-all", methods=["POST"])
+@admin_required
 def admin_restore_all():
     catalog.restore_all_discounts()
     return redirect(url_for("admin_panel"))
 
 
 @app.route("/admin/discount/<int:product_id>", methods=["POST"])
+@admin_required
 def admin_discount(product_id: int):
     pct_raw = request.form.get("discount_percent", "").strip()
     price_raw = request.form.get("new_price", "").strip()
@@ -303,6 +378,7 @@ def admin_buy(product_id: int):
 
 
 @app.route("/admin/restore/<int:product_id>", methods=["POST"])
+@admin_required
 def admin_restore(product_id: int):
     catalog.restore_price(product_id)
     return redirect(request.referrer or url_for("admin_panel"))
